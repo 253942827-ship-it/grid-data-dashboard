@@ -144,6 +144,13 @@ def _header_cols(ws, aliases, rows=(1, 2, 3)):
                 out.setdefault(key, c)
     return out
 
+def _pick_exist_sheet(wb):
+    """存量工作簿优先读取高套竣工清单，避免活动表变化导致数据错位。"""
+    for name in ('高套竣工清单', '基本面提值积分'):
+        if name in wb.sheetnames:
+            return wb[name]
+    return wb.active
+
 print(f"  共 {len(personnel)} 人")
 role_order = {'装维经理': 0, '片区经理': 1, '营业员': 2}
 personnel.sort(key=lambda p: (role_order.get(p['role'], 9), p['name']))
@@ -218,7 +225,7 @@ print("3. 读取存量高套竣工清单...")
 exist_install = defaultdict(lambda: {'value_score': 0, 'gaotao': 0})
 fp = os.path.join(DATA_DIR, "存量高套竣工清单.xlsx")
 wb3 = openpyxl.load_workbook(fp, data_only=True)
-ws3 = wb3.active
+ws3 = _pick_exist_sheet(wb3)
 # 动态检测列号
 cols3 = _header_cols(ws3, {
     '揽装人': 'name', '提值幅度': 'value', '高套折算量': 'gaotao', '竣工日期': 'date',
@@ -276,7 +283,7 @@ wb10.close()
 last_exist = defaultdict(float)
 fp11 = os.path.join(DATA_DIR, "上月存量高套清单.xlsx")
 wb11 = openpyxl.load_workbook(fp11, data_only=True)
-ws11 = wb11.active
+ws11 = _pick_exist_sheet(wb11)
 # 动态检测列号
 cols11 = _header_cols(ws11, {
     '揽装人': 'name', '提值幅度': 'value', '竣工日期': 'date',

@@ -149,6 +149,14 @@ def _header_cols(ws, aliases, rows=(1, 2, 3)):
     return out
 
 
+def _pick_exist_sheet(wb):
+    """存量工作簿优先读取高套竣工清单，避免活动表变化导致数据错位。"""
+    for name in ("高套竣工清单", "基本面提值积分"):
+        if name in wb.sheetnames:
+            return wb[name]
+    return wb.active
+
+
 def main():
     pd_json = json.load(open(os.path.join(DATA_DIR, "personnel.json"), encoding="utf-8"))
     personnel = pd_json["personnel"]
@@ -207,7 +215,7 @@ def main():
     if exist_ok:
         fp = os.path.join(DATA_DIR, "存量高套竣工清单.xlsx")
         wb = openpyxl.load_workbook(fp, data_only=True)
-        ws = wb.active
+        ws = _pick_exist_sheet(wb)
         cols = _header_cols(ws, {
             "揽装人": "name", "提值幅度": "value", "高套折算量": "gaotao", "竣工日期": "date",
             "sj_salestaff_name": "name", "jzbh_value": "value", "gt_zsl": "gaotao", "sj_subs_stat_date": "date",
