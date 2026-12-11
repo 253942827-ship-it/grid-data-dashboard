@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+import time
 import json
 import imaplib
 import email
@@ -27,6 +28,54 @@ def ds(s):
         p.decode(c or "utf-8", errors="replace") if isinstance(p, bytes) else str(p)
         for p, c in parts
     )
+
+
+def fetch_headers(conn, mids):
+    """批量获取邮件头，避免逐封请求触发邮箱服务端连接限制。"""
+    status, data = conn.fetch(b",".join(mids), "(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)])")
+    if status != "OK":
+        return {}
+    headers = {}
+    for item in data:
+        if isinstance(item, tuple) and len(item) > 1:
+            seq = int(item[0].split(b" ", 1)[0])
+            headers[seq] = email.message_from_bytes(item[1])
+    return headers
+
+def connect_inbox(cfg):
+    """建立只读收件箱连接，下载大附件时保留足够读超时。"""
+    conn = imaplib.IMAP4_SSL(cfg["imap_server"], cfg["imap_port"], timeout=180)
+    conn.login(cfg["email"], cfg["password"])
+    status, _ = conn.select("INBOX", readonly=True)
+    if status != "OK":
+        raise RuntimeError(f"打开收件箱失败: {status}")
+    return conn
+
+def fetch_message(cfg, mid, attempts=4):
+    """下载完整邮件；邮箱服务端偶发 EOF 时通过新连接重试。"""
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        conn = None
+        try:
+            conn = connect_inbox(cfg)
+            status, data = conn.fetch(mid, "(RFC822)")
+            if status != "OK":
+                raise RuntimeError(f"FETCH 状态异常: {status}")
+            for item in data:
+                if isinstance(item, tuple) and len(item) > 1:
+                    return item[1]
+            raise RuntimeError("FETCH 未返回邮件正文")
+        except Exception as e:
+            last_error = e
+            if attempt < attempts:
+                time.sleep(attempt * 2)
+        finally:
+            if conn is not None:
+                try:
+                    conn.logout()
+                except Exception:
+                    pass
+    raise RuntimeError(f"邮件 {mid.decode(errors='ignore')} 下载失败: {last_error}")
 
 
 def parse_num(v):
@@ -62,20 +111,35 @@ def report_date_from_filename(fn):
 def download_latest_report():
     """从邮箱下载最新全渠道做商客战报附件，保存为 全渠道做商客战报.xlsx + 月度归档。"""
     cfg = json.load(open(CONFIG))
-    conn = imaplib.IMAP4_SSL(cfg["imap_server"], cfg["imap_port"])
-    conn.login(cfg["email"], cfg["password"])
-    conn.select("INBOX")
+    conn = connect_inbox(cfg)
     status, mids = conn.search(None, "ALL")
     if status != "OK":
         conn.logout()
         return None, None
     all_ids = mids[0].split()
     found = None
-    for mid in reversed(all_ids[-150:]):
-        status, data = conn.fetch(mid, "(RFC822)")
-        if status != "OK":
+    recent_ids = list(reversed(all_ids[-150:]))
+    headers = {}
+    for start in range(0, len(recent_ids), 40):
+        chunk = recent_ids[start:start + 40]
+        headers.update(fetch_headers(conn, chunk))
+    try:
+        conn.logout()
+    except Exception:
+        pass
+    conn = None
+    for mid in recent_ids:
+        header = headers.get(int(mid))
+        if not header:
             continue
-        msg = email.message_from_bytes(data[0][1])
+        if "全渠道做商客战报" not in ds(header.get("Subject", "")):
+            continue
+        try:
+            message_bytes = fetch_message(cfg, mid)
+        except Exception as e:
+            print(f"  ⚠️ 跳过商客战报邮件 {mid.decode(errors='ignore')}: {e}")
+            continue
+        msg = email.message_from_bytes(message_bytes)
         subj = ds(msg.get("Subject", ""))
         if not msg.is_multipart():
             continue
@@ -92,7 +156,11 @@ def download_latest_report():
                     break
         if found:
             break
-    conn.logout()
+    if conn is not None:
+        try:
+            conn.logout()
+        except Exception as e:
+            print(f"  ⚠️ 商客战报邮箱连接关闭异常，已保留下载结果: {e}")
     if not found:
         return None, None
     fn, payload = found

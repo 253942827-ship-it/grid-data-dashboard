@@ -21,6 +21,26 @@ def num(v, default=0.0):
         return default
 
 
+def normalize_code(v):
+    """规范揽装编码：Excel 数字格式补足 8 位，避免丢失前导 0。"""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, int):
+        return str(v).zfill(8)
+    if isinstance(v, float):
+        if v.is_integer():
+            return str(int(v)).zfill(8)
+        return str(v).strip()
+    s = str(v).strip()
+    if s.endswith(".0") and s[:-2].isdigit():
+        s = s[:-2]
+    if s.isdigit() and len(s) < 8:
+        s = s.zfill(8)
+    return s
+
+
 def read_sheet(ws):
     headers = [str(c.value or "").strip() for c in ws[1]]
     missing = [h for h in REQUIRED if h not in headers]
@@ -31,7 +51,7 @@ def read_sheet(ws):
     for row in ws.iter_rows(min_row=2, values_only=True):
         rec = dict(zip(headers, row))
         name = str(rec.get("姓名") or "").strip()
-        code = str(rec.get("揽装编码") or "").strip()
+        code = normalize_code(rec.get("揽装编码"))
         role = str(rec.get("岗位") or "").strip()
         if not name and not code:
             continue

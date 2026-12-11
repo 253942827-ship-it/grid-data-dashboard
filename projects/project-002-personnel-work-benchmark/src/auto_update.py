@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """人员数据看板自动更新"""
-import os, sys, json, imaplib, email, re, subprocess, datetime, shutil, openpyxl, base64, urllib.error, urllib.request
+import os, sys, time, json, imaplib, email, re, subprocess, datetime, shutil, openpyxl, base64, urllib.error, urllib.request
 from email.header import decode_header
 from datetime import datetime as dt, date
 import update_shangke
@@ -15,6 +15,53 @@ def ds(s):
     if not s: return ''
     parts = decode_header(s)
     return ''.join([p.decode(c or 'utf-8', errors='replace') if isinstance(p, bytes) else str(p) for p, c in parts])
+
+def fetch_headers(conn, mids):
+    """批量获取邮件头，避免逐封请求触发邮箱服务端连接限制。"""
+    status, data = conn.fetch(b','.join(mids), '(BODY.PEEK[HEADER.FIELDS (SUBJECT FROM DATE)])')
+    if status != 'OK':
+        return {}
+    headers = {}
+    for item in data:
+        if isinstance(item, tuple) and len(item) > 1:
+            seq = int(item[0].split(b' ', 1)[0])
+            headers[seq] = email.message_from_bytes(item[1])
+    return headers
+
+def connect_inbox(cfg):
+    """建立只读收件箱连接，下载大附件时保留足够读超时。"""
+    conn = imaplib.IMAP4_SSL(cfg['imap_server'], cfg['imap_port'], timeout=180)
+    conn.login(cfg['email'], cfg['password'])
+    status, _ = conn.select('INBOX', readonly=True)
+    if status != 'OK':
+        raise RuntimeError(f"打开收件箱失败: {status}")
+    return conn
+
+def fetch_message(cfg, mid, attempts=4):
+    """下载完整邮件；邮箱服务端偶发 EOF 时通过新连接重试。"""
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        conn = None
+        try:
+            conn = connect_inbox(cfg)
+            status, data = conn.fetch(mid, '(RFC822)')
+            if status != 'OK':
+                raise RuntimeError(f"FETCH 状态异常: {status}")
+            for item in data:
+                if isinstance(item, tuple) and len(item) > 1:
+                    return item[1]
+            raise RuntimeError("FETCH 未返回邮件正文")
+        except Exception as e:
+            last_error = e
+            if attempt < attempts:
+                time.sleep(attempt * 2)
+        finally:
+            if conn is not None:
+                try:
+                    conn.logout()
+                except Exception:
+                    pass
+    raise RuntimeError(f"邮件 {mid.decode(errors='ignore')} 下载失败: {last_error}")
 
 def match_target(orig):
     name = re.sub(r'[（(]\d+[）)]', '', orig)
@@ -208,20 +255,42 @@ def main():
     
     # 连接邮箱下载
     cfg = json.load(open(CONFIG))
+    conn = None
     try:
-        conn = imaplib.IMAP4_SSL(cfg['imap_server'], cfg['imap_port'])
-        conn.login(cfg['email'], cfg['password'])
-        conn.select('INBOX')
+        conn = connect_inbox(cfg)
         status, mids = conn.search(None, 'ALL')
         if status != 'OK': print("❌ 搜索失败"); return 1
         all_ids = mids[0].split()
         # 按数据日期选最新版本：区分当月日报（0907）与上月整月文件（202608）
         candidates = {}
-        for idx, mid in enumerate(reversed(all_ids[-120:])):
-            status, data = conn.fetch(mid, '(RFC822)')
-            if status != 'OK':
+        current_targets = {
+            '新装高套竣工清单.xlsx', '存量高套竣工清单.xlsx', '关键一单清单.xlsx',
+            '杠保清单.xlsx', '质态相关清单.xlsx', '宽带离网清单.xlsx',
+        }
+        subject_keywords = ('新装高套', '存量高套', '关键一单', '杠保', '质态', '宽带离网')
+        recent_ids = list(reversed(all_ids[-120:]))
+        headers = {}
+        for start in range(0, len(recent_ids), 40):
+            chunk = recent_ids[start:start + 40]
+            headers.update(fetch_headers(conn, chunk))
+        try:
+            conn.logout()
+        except Exception:
+            pass
+        conn = None
+        for idx, mid in enumerate(recent_ids):
+            header = headers.get(int(mid))
+            if not header:
                 continue
-            msg = email.message_from_bytes(data[0][1])
+            subject = ds(header.get('Subject', ''))
+            if not any(kw in subject for kw in subject_keywords):
+                continue
+            try:
+                message_bytes = fetch_message(cfg, mid)
+            except Exception as e:
+                print(f"  ⚠️ 跳过邮件 {mid.decode(errors='ignore')}: {e}")
+                continue
+            msg = email.message_from_bytes(message_bytes)
             if not msg.is_multipart():
                 continue
             for part in msg.walk():
@@ -239,7 +308,7 @@ def main():
                     payload = part.get_payload(decode=True)
                     if payload:
                         candidates[target] = (rank, fn, payload)
-            if len(candidates) >= 8:
+            if current_targets.issubset(candidates):
                 break
         for target, (rank, fn, payload) in candidates.items():
             fp = os.path.join(DATA_DIR, target)
@@ -253,9 +322,18 @@ def main():
             with open(fp, 'wb') as f:
                 f.write(payload)
             print(f'  ✅ {target} <- {fn} ({len(payload)/1024:.0f}KB)')
-        conn.logout()
+        if conn is not None:
+            try:
+                conn.logout()
+            except Exception as e:
+                print(f"  ⚠️ 邮箱连接关闭异常，已保留下载结果: {e}")
     except Exception as e:
         print(f"❌ 邮箱下载失败: {e}")
+        if conn is not None:
+            try:
+                conn.logout()
+            except Exception:
+                pass
         # 恢复备份
         for fname, content in tmp_backup.items():
             with open(os.path.join(DATA_DIR, fname), 'wb') as f:
