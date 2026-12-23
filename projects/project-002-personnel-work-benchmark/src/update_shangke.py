@@ -235,6 +235,13 @@ def extract(report_path, report_file=None):
 
 def main(download=True):
     fn = None
+    prev_report_date = ""
+    out_json_path = os.path.join(DATA_DIR, OUT_JSON)
+    if os.path.exists(out_json_path):
+        try:
+            prev_report_date = json.load(open(out_json_path, encoding="utf-8")).get("report_date", "")
+        except Exception:
+            prev_report_date = ""
     if download:
         fn, path = download_latest_report()
         if not fn or not path:
@@ -250,6 +257,10 @@ def main(download=True):
     except Exception as e:
         print(f"  ❌ 商客战报解析失败: {e}")
         return 1
+    if not out.get("report_date") and prev_report_date:
+        out["report_date"] = prev_report_date
+        with open(out_json_path, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=2)
     print(f"  ✅ 商客战报: {out['report_date']} 匹配 {len(out['people'])} 人，跳过 {len(skipped)} 人")
     if skipped:
         print(f"     未匹配(忽略): {', '.join(skipped)}")
