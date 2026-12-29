@@ -91,6 +91,37 @@ def read_target_month(wb):
     return datetime.now().strftime("%Y-%m")
 
 
+def read_store_sheet(ws):
+    headers = [str(c.value or "").strip() for c in ws[1]]
+    missing = [h for h in ["姓名", "揽装编码", "门店名称"] if h not in headers]
+    if missing:
+        raise ValueError(f"Sheet {ws.title} 缺少列: {missing}")
+    people = []
+    seen = set()
+    for row in ws.iter_rows(min_row=2, values_only=True):
+        rec = dict(zip(headers, row))
+        name = str(rec.get("姓名") or "").strip()
+        code = normalize_code(rec.get("揽装编码"))
+        if not name and not code:
+            continue
+        store = str(rec.get("门店名称") or "").strip()
+        if not name or not code or not store:
+            raise ValueError(f"{ws.title} 存在必填项为空: 姓名={name} 编码={code} 门店={store}")
+        if code in seen:
+            raise ValueError(f"{ws.title} 揽装编码重复: {code} {name}")
+        seen.add(code)
+        people.append({
+            "name": name,
+            "code": code,
+            "store": store,
+            "role": str(rec.get("岗位") or "").strip(),
+            "target_value": num(rec.get("新装积分目标"), 1500.0) or 1500.0,
+            "target_total": num(rec.get("增存高套目标")),
+            "note": str(rec.get("备注") or "").strip(),
+        })
+    return people
+
+
 def main():
     if len(sys.argv) < 2:
         print("用法: python3 src/update_personnel.py <模板Excel路径>")
@@ -99,6 +130,7 @@ def main():
     wb = openpyxl.load_workbook(fp, data_only=True)
     satai = read_sheet(wb["沙太人员"])
     tangxia = read_sheet(wb["棠下人员"])
+    store_people = read_store_sheet(wb["专营店人员"]) if "专营店人员" in wb.sheetnames else []
     target_month = read_target_month(wb)
     today = datetime.now().strftime("%Y-%m-%d")
     archive_dir = os.path.join(PROJ_DIR, "data", "targets")
@@ -121,6 +153,22 @@ def main():
         with open(archive_path, "w", encoding="utf-8") as f:
             json.dump(archive, f, ensure_ascii=False, indent=2)
         print(f"✅ {fn}: {len(people)} 人，目标月份 {target_month}")
+        print(f"   归档: {archive_path}")
+    if store_people:
+        fn = "store_personnel.json"
+        path = os.path.join(PROJ_DIR, "data", fn)
+        old = {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                old = json.load(f)
+        old["target_month"] = target_month
+        old["personnel"] = store_people
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(old, f, ensure_ascii=False, indent=2)
+        archive_path = os.path.join(archive_dir, f"store_personnel_{target_month}.json")
+        with open(archive_path, "w", encoding="utf-8") as f:
+            json.dump({"target_month": target_month, "data_date": today, "personnel": store_people}, f, ensure_ascii=False, indent=2)
+        print(f"✅ {fn}: {len(store_people)} 人，目标月份 {target_month}")
         print(f"   归档: {archive_path}")
     print("✅ 当前生效名单与目标已更新")
     return 0
