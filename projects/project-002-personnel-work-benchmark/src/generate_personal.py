@@ -370,6 +370,45 @@ def main():
             for k in v:
                 v[k] = _dedupe_rows(v[k])
 
+    # ---- T+5 质态异常（沙太质态YYYYMM.xlsx → T5） ----
+    t5 = {}
+    t5_path = os.path.join(DATA_DIR, "沙太T5质态清单.xlsx")
+    if os.path.exists(t5_path):
+        try:
+            wb_t5 = openpyxl.load_workbook(t5_path, data_only=True)
+            ws_t5 = wb_t5["T5"] if "T5" in wb_t5.sheetnames else wb_t5.active
+            hdr = {str(ws_t5.cell(1, c).value or "").strip(): c for c in range(1, ws_t5.max_column + 1)}
+            c_acc = hdr.get("号码")
+            c_prod = hdr.get("移动产品中类")
+            c_name = hdr.get("揽装人名称")
+            c_code = hdr.get("揽装人编码")
+            c_status = hdr.get("使用状态")
+            c_reason = hdr.get("停机原因")
+            code_to_name = {str(p["code"]).strip(): p["name"] for p in personnel}
+            if c_acc and c_prod and c_status:
+                for r in range(2, ws_t5.max_row + 1):
+                    if str(ws_t5.cell(r, c_prod).value or "").strip() not in ("后付费单产品", "融合"):
+                        continue
+                    code = str(ws_t5.cell(r, c_code).value or "").strip() if c_code else ""
+                    if code.endswith(".0"):
+                        code = code[:-2]
+                    name = code_to_name.get(code) or (str(ws_t5.cell(r, c_name).value or "").strip() if c_name else "")
+                    if not name:
+                        continue
+                    status = str(ws_t5.cell(r, c_status).value or "").strip()
+                    if not status or status == "在用":
+                        continue
+                    t5.setdefault(name, []).append({
+                        "acc": str(ws_t5.cell(r, c_acc).value or "").strip(),
+                        "status": status,
+                        "reason": str(ws_t5.cell(r, c_reason).value or "").strip() if c_reason else "",
+                    })
+            wb_t5.close()
+            for name in list(t5):
+                t5[name] = list({(x["acc"], x["status"], x["reason"]): x for x in t5[name]}.values())
+        except Exception as e:
+            print(f"  ⚠️ T+5质态读取失败: {e}")
+
     # ---- 商客发展 ----
     sk = {}
     sk_path = os.path.join(DATA_DIR, "商客发展情况.json")
@@ -425,7 +464,8 @@ def main():
         ko_rate = round(k.get("convert", 0) / k["dispatch"], 4) if ko_ok and k.get("dispatch") else None
         if p["role"] != "装维经理":
             ko_rate = None
-        z = zt.get(name, {"t0_invalid": [], "t0_notrust": [], "t1_invalid": [], "t1_notrust": [], "t0_notfull": []}) if zt_ok else {"t0_invalid": [], "t0_notrust": [], "t1_invalid": [], "t1_notrust": [], "t0_notfull": []}
+        z = dict(zt.get(name, {"t0_invalid": [], "t0_notrust": [], "t1_invalid": [], "t1_notrust": [], "t0_notfull": []}) if zt_ok else {"t0_invalid": [], "t0_notrust": [], "t1_invalid": [], "t1_notrust": [], "t0_notfull": []})
+        z["t5_invalid"] = t5.get(name, [])
         s = sk.get(code, {})
         people[code] = {
             "name": name,
@@ -620,14 +660,14 @@ body{font-family:-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;backgr
 <div class="modal-mask" id="modal">
   <div class="modal">
     <div class="modal-head"><b id="modalTitle"></b><button class="modal-close" onclick="closeModal()">关闭</button></div>
-    <div class="modal-body"><table><thead><tr><th>接入号</th><th>折算量</th><th>客户姓名</th></tr></thead><tbody id="modalBody"></tbody></table></div>
+    <div class="modal-body"><table><thead id="modalHead"><tr><th>接入号</th><th>折算量</th><th>客户姓名</th></tr></thead><tbody id="modalBody"></tbody></table></div>
   </div>
 </div>
 
 <script>
 var DATA = __DATA__;
 var current = null;
-var ZT_LABEL={'t0_notfull':'T0 未满卡','t0_invalid':'T0 无效','t0_notrust':'T0 无托收','t1_invalid':'T1 无效','t1_notrust':'T1 无托收'};
+var ZT_LABEL={'t0_notfull':'T0 未满卡','t0_invalid':'T0 无效','t0_notrust':'T0 无托收','t1_invalid':'T1 无效','t1_notrust':'T1 无托收','t5_invalid':'T5 异常'};
 
 function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function fmt(v, d){if(v===null||v===undefined||v===''||isNaN(v))return '<span class="na">-</span>';return Number(v).toFixed(d==null?1:d)}
@@ -678,7 +718,7 @@ function render(code){
   document.getElementById('koRate').innerHTML=(kr===null?'<span class="na">-</span>':pct(kr))+' <span style="font-size:11px;color:#888">vs 营服均值 '+pct(avg)+'</span>';
 
   var zt=p.zt, ztHtml='';
-  var ztItems=[['t0_notfull','T0 未满卡'],['t0_invalid','T0 无效'],['t0_notrust','T0 无托收'],['t1_invalid','T1 无效'],['t1_notrust','T1 无托收']];
+  var ztItems=[['t0_notfull','T0 未满卡'],['t0_invalid','T0 无效'],['t0_notrust','T0 无托收'],['t1_invalid','T1 无效'],['t1_notrust','T1 无托收'],['t5_invalid','T5 异常']];
   ztItems.forEach(function(it){
     var arr=zt[it[0]]||[]; var n=arr.length;
     ztHtml+='<div class="stat"><div class="lab">'+it[1]+'</div><div class="val '+(n>0?'warn':'')+'">'+
@@ -691,7 +731,11 @@ function render(code){
   document.getElementById('skDev299').innerHTML=fmt(p.sk_dev299,0);
 }
 
+function setModalHead(cols){
+  document.getElementById('modalHead').innerHTML='<tr>'+cols.map(function(c){return '<th>'+c+'</th>'}).join('')+'</tr>';
+}
 function openRows(title, rows){
+  setModalHead(['接入号','折算量','客户姓名']);
   document.getElementById('modalTitle').textContent=title;
   var body=document.getElementById('modalBody');
   body.innerHTML=rows.map(function(x){
@@ -701,8 +745,17 @@ function openRows(title, rows){
   document.getElementById('modal').style.display='flex';
 }
 function showZt(code, key){
+  if(key==='t5_invalid'){showT5(code);return}
   var arr=DATA.people[code].zt[key]||[];
   openRows(DATA.people[code].name+' · '+(ZT_LABEL[key]||key)+' 异常接入号（'+arr.length+' 条）', arr);
+}
+function showT5(code){
+  var arr=DATA.people[code].zt.t5_invalid||[];
+  document.getElementById('modalTitle').textContent=DATA.people[code].name+' · T5 异常号码（'+arr.length+' 条）';
+  setModalHead(['号码','使用状态','停机原因']);
+  var body=document.getElementById('modalBody');
+  body.innerHTML=arr.map(function(x){return '<tr><td>'+esc(x.acc||'')+'</td><td>'+esc(x.status||'')+'</td><td>'+esc(x.reason||'')+'</td></tr>'}).join('')||'<tr><td colspan="3" class="empty">无</td></tr>';
+  document.getElementById('modal').style.display='flex';
 }
 function showAcc(code, key, label){
   var arr=DATA.people[code][key]||[];

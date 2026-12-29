@@ -432,6 +432,41 @@ wb_zt.close()
 if not _zt_ok:
     t0_notfull.clear()
 
+# ============================================================
+# 8.5. 沙太 T+5 质态异常（沙太质态YYYYMM.xlsx → T5）
+# ============================================================
+print("8.5 读取沙太T+5质态清单...")
+t5_invalid = defaultdict(int)
+t5_path = os.path.join(DATA_DIR, "沙太T5质态清单.xlsx")
+t5_ok = os.path.exists(t5_path)
+if t5_ok:
+    try:
+        wb_t5 = openpyxl.load_workbook(t5_path, data_only=True)
+        ws_t5 = wb_t5["T5"] if "T5" in wb_t5.sheetnames else wb_t5.active
+        hdr_t5 = {str(ws_t5.cell(1, c).value or "").strip(): c for c in range(1, ws_t5.max_column + 1)}
+        c_prod = hdr_t5.get("移动产品中类")
+        c_name = hdr_t5.get("揽装人名称")
+        c_code = hdr_t5.get("揽装人编码")
+        c_status = hdr_t5.get("使用状态")
+        code_to_name = {str(p["code"]).strip(): p["name"] for p in personnel}
+        if c_prod and c_status and (c_name or c_code):
+            for r in range(2, ws_t5.max_row + 1):
+                if str(ws_t5.cell(r, c_prod).value or "").strip() not in ("后付费单产品", "融合"):
+                    continue
+                code = str(ws_t5.cell(r, c_code).value or "").strip() if c_code else ""
+                if code.endswith(".0"):
+                    code = code[:-2]
+                name = code_to_name.get(code) or (str(ws_t5.cell(r, c_name).value or "").strip() if c_name else "")
+                if not name:
+                    continue
+                status = str(ws_t5.cell(r, c_status).value or "").strip()
+                if status and status != "在用":
+                    t5_invalid[name] += 1
+        wb_t5.close()
+    except Exception as e:
+        print(f"  ⚠️ T+5质态读取失败: {e}")
+        t5_ok = False
+
 #print("All data loaded, generating dashboard...")
 
 # ============================================================
@@ -530,6 +565,7 @@ for p in personnel:
         p['t1_notrust'] = None
         p['tm1_in'] = None
         p['t1_rate'] = None
+    p['t5_invalid'] = t5_invalid.get(n, 0) if t5_ok else None
     
     # 完成率、缺口
     p['completion_rate'] = round(p['total_gaotao'] / p['target_total'], 4) if p['target_total'] > 0 and p['total_gaotao'] is not None else None
@@ -774,14 +810,14 @@ for role_name in ['装维经理', '片区经理', '营业员']:
   <th colspan="7">② 增存高套</th>
   <th colspan="3">③ 杠保</th>
   <th colspan="3">④ 关键一单</th>
-  <th colspan="5">⑥ 质态相关</th>
+  <th colspan="6">⑥ 质态相关</th>
 {sk_header_html}
 </tr>
 <tr class="cat-sub">
   <th>新装积分</th><th>存量积分</th><th>合计</th><th>上月</th><th>环比</th>
   <th>新装折算</th><th>存量折算</th><th>总计</th><th>目标</th><th>完成率</th><th>达量目标</th><th>缺口</th>
   <th>杠保成功量</th><th>总业务量</th><th>成功率</th>
-  <th>派单</th><th>转化</th><th>转化率</th><th>T0未满卡</th><th>T0无效</th><th>T0无托收</th><th>T1无效</th><th>T1无托收</th>
+  <th>派单</th><th>转化</th><th>转化率</th><th>T0未满卡</th><th>T0无效</th><th>T0无托收</th><th>T1无效</th><th>T1无托收</th><th>T5异常</th>
 {sk_sub_html}
 </tr></thead><tbody>'''
     
@@ -838,6 +874,7 @@ for role_name in ['装维经理', '片区经理', '营业员']:
         html += f'<td class="tr"{zt_s if (p["t0_notrust"] or 0) > 0 else ""}>{fmt_int(p["t0_notrust"])}</td>'
         html += f'<td class="tr"{zt_s if (p["t1_invalid_2"] or 0) > 0 else ""}>{fmt_int(p["t1_invalid_2"])}</td>'
         html += f'<td class="tr"{zt_s if (p["t1_notrust"] or 0) > 0 else ""}>{fmt_int(p["t1_notrust"])}</td>'
+        html += f'<td class="tr"{zt_s if (p["t5_invalid"] or 0) > 0 else ""}>{fmt_int(p["t5_invalid"])}</td>'
         
         # ⑦ 商客发展情况（营业员无战报记录，不展示）
         if role_name in ('装维经理', '片区经理'):
@@ -928,7 +965,7 @@ for role_name in ['装维经理', '片区经理', '营业员']:
             rows.append('</div>')
     
     # 5. 质态关注
-    zt_total = lambda p: ((p.get('t0_notfull') or 0) + (p.get('t0_invalid') or 0) + (p.get('t0_notrust') or 0) + (p.get('t1_invalid_2') or 0) + (p.get('t1_notrust') or 0))
+    zt_total = lambda p: ((p.get('t0_notfull') or 0) + (p.get('t0_invalid') or 0) + (p.get('t0_notrust') or 0) + (p.get('t1_invalid_2') or 0) + (p.get('t1_notrust') or 0) + (p.get('t5_invalid') or 0))
     zt_people = sorted(group, key=lambda p: zt_total(p), reverse=True)
     zt_need = [p for p in zt_people if zt_total(p) > 0]
     if zt_need:
@@ -941,6 +978,7 @@ for role_name in ['装维经理', '片区经理', '营业员']:
             if (p['t0_notrust'] or 0) > 0: fields.append(f'T0无托收{p["t0_notrust"] or 0}')
             if (p['t1_invalid_2'] or 0) > 0: fields.append(f'T1无效{p["t1_invalid_2"] or 0}')
             if (p['t1_notrust'] or 0) > 0: fields.append(f'T1无托收{p["t1_notrust"] or 0}')
+            if (p['t5_invalid'] or 0) > 0: fields.append(f'T5异常{p["t5_invalid"] or 0}')
             detail = '、'.join(fields)
             rows.append(f'<div style="display:flex;gap:16px;padding-left:24px;"><span style="color:#c62828;">⚠️ <b>{p["name"]}</b> 共{zt_total(p)}项异常：{detail}</span></div>')
         rows.append('</div>')

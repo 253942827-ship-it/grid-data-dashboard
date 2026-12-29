@@ -66,7 +66,7 @@ def fetch_message(cfg, mid, attempts=4):
 def match_target(orig):
     name = re.sub(r'[（(]\d+[）)]', '', orig)
     name = re.sub(r'^\d+', '', name).strip()
-    for kw, t in {'新装高套':'新装高套竣工清单.xlsx','存量高套':'存量高套竣工清单.xlsx',
+    for kw, t in {'沙太质态':'沙太T5质态清单.xlsx','新装高套':'新装高套竣工清单.xlsx','存量高套':'存量高套竣工清单.xlsx',
         '关键一单':'关键一单清单.xlsx','杠保':'杠保清单.xlsx','质态':'质态相关清单.xlsx',
         '宽带离网':'宽带离网清单.xlsx'}.items():
         if kw in name: return t
@@ -80,7 +80,11 @@ def attach_date_token(fn):
     if not m:
         m = re.search(r'_(\d{6}|\d{8})(?:\.|$)', fn)
     if not m:
+        m = re.search(r'(20\d{2})(0[1-9]|1[0-2])\.xlsx$', fn, re.I)
+    if not m:
         return None
+    if m.lastindex == 2:
+        return ('month', f"{m.group(1)}-{m.group(2)}")
     t = m.group(1)
     if len(t) == 8:
         try:
@@ -103,6 +107,8 @@ def classify_attachment(fn):
     if not base:
         return None, None
     info = attach_date_token(fn)
+    if base == '沙太T5质态清单.xlsx':
+        return base, info
     if info and info[0] == 'month':
         if base == '新装高套竣工清单.xlsx':
             return '上月新装高套清单.xlsx', info
@@ -247,7 +253,7 @@ def main():
     # 先保存当前数据为备份（防止下载到旧数据）
     tmp_backup = {}
     for f in ['新装高套竣工清单.xlsx','存量高套竣工清单.xlsx','关键一单清单.xlsx',
-              '杠保清单.xlsx','质态相关清单.xlsx','宽带离网清单.xlsx']:
+              '杠保清单.xlsx','质态相关清单.xlsx','宽带离网清单.xlsx','沙太T5质态清单.xlsx']:
         fp = os.path.join(DATA_DIR, f)
         if os.path.exists(fp):
             tmp_backup[f] = open(fp, 'rb').read()
@@ -308,7 +314,7 @@ def main():
                     payload = part.get_payload(decode=True)
                     if payload:
                         candidates[target] = (rank, fn, payload)
-            if current_targets.issubset(candidates):
+            if current_targets.issubset(candidates) and ('沙太T5质态清单.xlsx' in candidates or idx >= 60):
                 break
         for target, (rank, fn, payload) in candidates.items():
             fp = os.path.join(DATA_DIR, target)
@@ -322,6 +328,11 @@ def main():
             with open(fp, 'wb') as f:
                 f.write(payload)
             print(f'  ✅ {target} <- {fn} ({len(payload)/1024:.0f}KB)')
+            if target == '沙太T5质态清单.xlsx':
+                m = (rank[0] or '')[:7] or dt.now().strftime('%Y-%m')
+                arc = os.path.join(DATA_DIR, f"沙太T5质态清单_{m.replace('-', '')}.xlsx")
+                if not os.path.exists(arc):
+                    shutil.copy2(fp, arc)
         if conn is not None:
             try:
                 conn.logout()
