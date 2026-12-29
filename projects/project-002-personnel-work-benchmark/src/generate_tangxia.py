@@ -595,7 +595,7 @@ _dates['last_new'] = _scan(os.path.join(DATA_DIR, '上月新装高套清单.xlsx
 _dates['last_exist'] = _scan(os.path.join(DATA_DIR, '上月存量高套清单.xlsx'), 15, 2)
 _dates['gb'] = _scan(os.path.join(DATA_DIR, '杠保清单.xlsx'), 4, 3)
 _dates['zt'] = _scan(os.path.join(DATA_DIR, '质态相关清单.xlsx'), 2, 3, sheet_kw='融合质态T+0')
-_dates['ko'] = _scan(os.path.join(DATA_DIR, '关键一单清单.xlsx'), 2, 2)
+_dates['ko'] = _scan_by_header(os.path.join(DATA_DIR, '关键一单清单.xlsx'))
 if not _exist_ok: _dates['exist_install'] = '-'
 if not _gb_ok: _dates['gb'] = '-'
 if not _ko_ok: _dates['ko'] = '-'
